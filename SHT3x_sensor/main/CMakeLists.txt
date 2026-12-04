@@ -1,5 +1,11 @@
 idf_component_register(
-    SRCS "main.cpp"
-    INCLUDE_DIRS "."
-    REQUIRES esp_timer esp_driver_i2c
+    SRCS
+        "main.cpp"
+        "drivers/sht3x.cpp"
+    INCLUDE_DIRS
+        "."
+        "drivers"
+    PRIV_REQUIRES
+        esp_driver_i2c
+        esp_timer
 )
