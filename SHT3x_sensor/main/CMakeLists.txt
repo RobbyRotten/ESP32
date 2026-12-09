@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.cpp"
         "drivers/sht3x.cpp"
+        "drivers/ssd1306.cpp"
         "controllers/thermostat_controller.cpp"
     INCLUDE_DIRS
         "."
