@@ -1,9 +1,8 @@
-#include <cmath>
 #include <cstdio>
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "controllers/thermostat_controller.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "drivers/sht3x.h"
@@ -66,7 +65,10 @@ void sensor_task(void* params)
 
 void control_task(void* params)
 {
-    bool heater_enabled = false;
+    ThermostatController controller(
+        TARGET_TEMPERATURE,
+        HYSTERESIS
+    );
 
     while (true)
     {
@@ -80,7 +82,7 @@ void control_task(void* params)
 
         if (result != pdTRUE)
         {
-            heater_enabled = false;
+            controller.reset();
             gpio_set_level(HEATER_PIN, 0);
 
             printf("Sensor reading timeout. Heater OFF\n");
@@ -89,7 +91,7 @@ void control_task(void* params)
 
         if (reading.status != ESP_OK)
         {
-            heater_enabled = false;
+            controller.reset();
             gpio_set_level(HEATER_PIN, 0);
 
             printf(
@@ -99,23 +101,8 @@ void control_task(void* params)
             continue;
         }
 
-        if (!std::isfinite(reading.temperature))
-        {
-            heater_enabled = false;
-            gpio_set_level(HEATER_PIN, 0);
-
-            printf("Invalid temperature. Heater OFF\n");
-            continue;
-        }
-
-        if (reading.temperature <= TARGET_TEMPERATURE - HYSTERESIS)
-        {
-            heater_enabled = true;
-        }
-        else if (reading.temperature >= TARGET_TEMPERATURE + HYSTERESIS)
-        {
-            heater_enabled = false;
-        }
+        const bool heater_enabled =
+            controller.update(reading.temperature);
 
         gpio_set_level(HEATER_PIN, heater_enabled);
 

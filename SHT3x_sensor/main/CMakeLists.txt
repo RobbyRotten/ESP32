@@ -2,11 +2,11 @@ idf_component_register(
     SRCS
         "main.cpp"
         "drivers/sht3x.cpp"
+        "controllers/thermostat_controller.cpp"
     INCLUDE_DIRS
         "."
         "drivers"
     PRIV_REQUIRES
         esp_driver_gpio
         esp_driver_i2c
-        esp_timer
 )
