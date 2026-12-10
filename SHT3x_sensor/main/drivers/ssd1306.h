@@ -22,6 +22,14 @@ public:
     );
     void clear();
     void set_pixel(int x, int y, bool state = true);
+    void draw_char(int x, int y, char c, int scale = 1);
+    void draw_string(
+        int x,
+        int y,
+        const char* str,
+        int scale = 1
+    );
+    void draw_rect(int x, int y, int width, int height);
     esp_err_t update();
 
 private:

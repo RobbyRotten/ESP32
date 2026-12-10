@@ -1,6 +1,7 @@
 #include "ssd1306.h"
 #include <cstring>
 #include <cstdlib>
+#include "font_5x7.h"
 
 void SSD1306::draw_line(
     int x0, int y0,
@@ -36,6 +37,56 @@ void SSD1306::draw_line(
             err += dx;
             y0 += sy;
         }
+    }
+}
+
+void SSD1306::draw_char(int x, int y, char c, int scale)
+{
+    if (scale < 1)
+        return;
+
+    if (c < ' ' || c > 'Z')
+        c = '?';
+
+    const uint8_t* glyph = FONT_5X7[c - ' '];
+
+    for (int col = 0; col < 5; col++)
+    {
+        for (int row = 0; row < 7; row++)
+        {
+            bool state = (glyph[col] >> row) & 1;
+
+            for (int dx = 0; dx < scale; dx++)
+            {
+                for (int dy = 0; dy < scale; dy++)
+                {
+                    set_pixel(
+                        x + col * scale + dx,
+                        y + row * scale + dy,
+                        state
+                    );
+                }
+            }
+        }
+    }
+}
+
+void SSD1306::draw_string(
+    int x,
+    int y,
+    const char* str,
+    int scale
+)
+{
+    if (str == nullptr || scale < 1)
+        return;
+
+    while (*str != '\0')
+    {
+        draw_char(x, y, *str, scale);
+
+        x += 6 * scale;
+        str++;
     }
 }
 

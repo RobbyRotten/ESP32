@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdio>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -16,9 +17,6 @@ constexpr gpio_num_t HEATER_PIN = GPIO_NUM_23;  // using LED instead of heater
 
 constexpr float TARGET_TEMPERATURE = 25.0f;
 constexpr float HYSTERESIS = 0.5f;
-
-static i2c_master_dev_handle_t oled_handle = nullptr;
-
 
 // ограничивает доступность имени переменной пределами текущей единицы трансляции
 static i2c_master_bus_handle_t bus_handle = nullptr;
@@ -48,6 +46,91 @@ void init_i2c()
     );
 }
 
+esp_err_t display_stat(
+    SSD1306* display,
+    float temperature,
+    float humidity,
+    float target_temperature,
+    bool is_heating
+)
+{
+    if (display == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    char buffer[32];
+
+    display->clear();
+
+    display->draw_string(0, 4, "THERMOSTAT");
+    display->draw_string(110, 4, is_heating ? "ON" : "OFF");
+
+    display->draw_line(0, 14, 127, 14);
+
+    snprintf(buffer, sizeof(buffer), "T: %.1f C", temperature);
+    display->draw_string(0, 20, buffer, 2);
+
+    snprintf(buffer, sizeof(buffer), "RH: %.1f%%", humidity);
+    display->draw_string(0, 38, buffer, 2);
+
+    snprintf(buffer, sizeof(buffer), "TARGET: %.1f C", target_temperature);
+    display->draw_string(0, 56, buffer);
+
+    esp_err_t result_display = display->update();
+
+    if (result_display != ESP_OK)
+    {
+        printf("Display error: %s\n", esp_err_to_name(result_display));
+    }
+
+    return result_display;
+}
+
+esp_err_t display_error(
+    SSD1306* display,
+    const char* message,
+    esp_err_t error
+)
+{
+    printf(
+        "System error: %s (%s)\n",
+        message,
+        esp_err_to_name(error)
+    );
+
+    if (display == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    char buffer[32];
+
+    display->clear();
+
+    display->draw_string(0, 4, "SYSTEM ERROR", 1);
+    display->draw_line(0, 14, 127, 14);
+
+    display->draw_string(0, 20, message, 2);
+
+    snprintf(
+        buffer,
+        sizeof(buffer),
+        "CODE: 0X%X",
+        static_cast<unsigned int>(error)
+    );
+
+    display->draw_string(0, 40, buffer);
+    display->draw_string(0, 56, "HEATER OFF");
+
+    esp_err_t result_display = display->update();
+
+    if (result_display != ESP_OK)
+    {
+        printf("Display error: %s\n", esp_err_to_name(result_display));
+    }
+
+    return result_display;
+}
+
 void sensor_task(void* params)
 {
     SHT3x* sensor = static_cast<SHT3x*>(params);
@@ -69,6 +152,8 @@ void sensor_task(void* params)
 
 void control_task(void* params)
 {
+    SSD1306* display = static_cast<SSD1306*>(params);
+
     ThermostatController controller(
         TARGET_TEMPERATURE,
         HYSTERESIS
@@ -89,7 +174,7 @@ void control_task(void* params)
             controller.reset();
             gpio_set_level(HEATER_PIN, 0);
 
-            printf("Sensor reading timeout. Heater OFF\n");
+            display_error(display, "TIMEOUT", ESP_ERR_TIMEOUT);
             continue;
         }
 
@@ -98,10 +183,7 @@ void control_task(void* params)
             controller.reset();
             gpio_set_level(HEATER_PIN, 0);
 
-            printf(
-                "Sensor reading failed: %s. Heater OFF\n",
-                esp_err_to_name(reading.status)
-            );
+            display_error(display, "SHT3X FAIL", reading.status);
             continue;
         }
 
@@ -110,73 +192,33 @@ void control_task(void* params)
 
         gpio_set_level(HEATER_PIN, heater_enabled);
 
-        printf(
-            "Temperature: %.2f C, Humidity: %.2f %%. Heater %s\n",
+        if (
+            !std::isfinite(reading.temperature) ||
+            !std::isfinite(reading.humidity) ||
+            reading.humidity < 0.0f ||
+            reading.humidity > 100.0f
+        )
+        {
+            controller.reset();
+            gpio_set_level(HEATER_PIN, 0);
+
+            display_error(
+                display,
+                "BAD DATA",
+                ESP_ERR_INVALID_RESPONSE
+            );
+
+            continue;
+        }
+
+        display_stat(
+            display,
             reading.temperature,
             reading.humidity,
-            heater_enabled ? "ON" : "OFF"
+            controller.get_target_temperature(),
+            heater_enabled
         );
     }
-}
-
-void init_oled()
-{
-    i2c_device_config_t dev_cfg = {};
-    dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-    dev_cfg.device_address = OLED_ADDR;
-    dev_cfg.scl_speed_hz = 100000;
-
-    ESP_ERROR_CHECK(
-        i2c_master_bus_add_device(
-            bus_handle,
-            &dev_cfg,
-            &oled_handle
-        )
-    );
-}
-
-esp_err_t oled_send_command(uint8_t command)
-{
-    uint8_t data[] = {0x00, command};
-
-    return i2c_master_transmit(
-        oled_handle,
-        data,
-        sizeof(data),
-        100
-    );
-}
-
-void test_oled()
-{
-    const uint8_t commands[] = {
-        0xAE,        // Display OFF
-        0xD5, 0x80,  // Clock frequency
-        0xA8, 0x3F,  // Multiplex ratio: 64 rows
-        0xD3, 0x00,  // Display offset
-        0x40,        // Start line
-        0x8D, 0x14,  // Enable charge pump
-        0x20, 0x00,  // Horizontal addressing
-        0xA1,        // Segment remap
-        0xC8,        // COM scan direction
-        0xDA, 0x12,  // COM pins configuration
-        0x81, 0x7F,  // Contrast
-        0xD9, 0xF1,  // Pre-charge period
-        0xDB, 0x20,  // VCOMH level
-        0x2E,        // Disable scrolling
-        0xA6,        // Normal display
-        0xA5,        // Turn on all pixels
-        0xAF         // Display ON
-    };
-
-    for (uint8_t command : commands)
-    {
-        ESP_ERROR_CHECK(oled_send_command(command));
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(3000));
-
-    ESP_ERROR_CHECK(oled_send_command(0xAE));
 }
 
 extern "C" void app_main()
@@ -187,6 +229,29 @@ extern "C" void app_main()
         gpio_set_direction(HEATER_PIN, GPIO_MODE_OUTPUT)
     );
 
+    init_i2c();
+
+    static SSD1306 display;
+
+    esp_err_t display_status = display.init(
+        bus_handle,
+        OLED_ADDR
+    );
+
+    SSD1306* display_ptr = nullptr;
+
+    if (display_status == ESP_OK)
+    {
+        display_ptr = &display;
+    }
+    else
+    {
+        printf(
+            "OLED init failed: %s\n",
+            esp_err_to_name(display_status)
+        );
+    }
+
     sensor_queue = xQueueCreate(
         1,
         sizeof(SensorReading)
@@ -194,55 +259,38 @@ extern "C" void app_main()
 
     if (sensor_queue == nullptr)
     {
-        printf("Failed to create queue\n");
+        display_error(display_ptr, "QUEUE FAIL", ESP_ERR_NO_MEM);
         return;
     }
-
-    init_i2c();
 
     static SHT3x sensor;
     ESP_ERROR_CHECK(sensor.init(bus_handle, SHT3X_ADDR));
 
-    static SSD1306 display;
-    ESP_ERROR_CHECK(display.init(bus_handle));
+    BaseType_t result_sensor_task = xTaskCreate(
+        sensor_task,
+        "sensor_task",
+        4096,
+        &sensor,
+        1,
+        nullptr
+    );
+    if (result_sensor_task != pdPASS)
+    {
+        display_error(display_ptr, "SENS TASK", ESP_ERR_INVALID_STATE);
+        return;
+    }
 
-    display.clear();
-
-    display.draw_line(0, 0, 127, 63);
-    display.draw_line(127, 0, 0, 63);
-
-    display.draw_line(0, 0, 127, 0);
-    display.draw_line(0, 63, 127, 63);
-    display.draw_line(0, 0, 0, 63);
-    display.draw_line(127, 0, 127, 63);
-
-    ESP_ERROR_CHECK(display.update());
-
-    // BaseType_t result_sensor_task = xTaskCreate(
-    //     sensor_task,
-    //     "sensor_task",
-    //     4096,
-    //     &sensor,
-    //     1,
-    //     nullptr
-    // );
-    // if (result_sensor_task != pdPASS)
-    // {
-    //     printf("Failed to create sensor task\n");
-    //     return;
-    // }
-
-    // BaseType_t result_control_task = xTaskCreate(
-    //     control_task,
-    //     "control_task",
-    //     4096,
-    //     nullptr,
-    //     1,
-    //     nullptr
-    // );
-    // if (result_control_task != pdPASS)
-    // {
-    //     printf("Failed to create control task\n");
-    //     return;
-    // }
+    BaseType_t result_control_task = xTaskCreate(
+        control_task,
+        "control_task",
+        4096,
+        display_ptr,
+        1,
+        nullptr
+    );
+    if (result_control_task != pdPASS)
+    {
+        display_error(display_ptr, "CTRL TASK", ESP_ERR_INVALID_STATE);
+        return;
+    }
 }
